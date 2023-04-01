@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import threading
-from collections import namedtuple
+from typing import TYPE_CHECKING, NamedTuple
 
 from tensorboard.backend.event_processing import (
     directory_watcher,
@@ -9,9 +9,17 @@ from tensorboard.backend.event_processing import (
     io_wrapper,
     reservoir,
 )
-from tensorboard.compat.proto.event_pb2 import Event
 
-ScalarEvent = namedtuple("ScalarEvent", ["wall_time", "step", "value"])
+if TYPE_CHECKING:
+    from tensorboard.compat.proto.event_pb2 import Event
+
+
+class ScalarEvent(NamedTuple):
+    """A logged scalar value."""
+
+    wall_time: float
+    step: int
+    value: float
 
 
 class EventAccumulator:
