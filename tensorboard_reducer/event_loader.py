@@ -1,3 +1,5 @@
+"""Lightweight TensorBoard event file loader optimized for scalar data."""
+
 from __future__ import annotations
 
 import threading
@@ -11,7 +13,10 @@ from tensorboard.backend.event_processing import (
 )
 
 if TYPE_CHECKING:
-    from tensorboard.compat.proto.event_pb2 import Event
+    # protobuf-generated module without type stubs, so ty can't see its message classes
+    from tensorboard.compat.proto.event_pb2 import (
+        Event,  # ty: ignore[unresolved-import]
+    )
 
 
 class ScalarEvent(NamedTuple):

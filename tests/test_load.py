@@ -1,3 +1,5 @@
+"""Tests for loading TensorBoard event files."""
+
 from __future__ import annotations
 
 from glob import glob
@@ -44,7 +46,7 @@ def test_load_tb_events_strict(
     # columns correspond to different runs for the same tag, the mean across a run is
     # meaningless and only used for asserting value constancy
     # sorted since order depends on filesystem and is different on Windows
-    column_means = sorted(events_dict["strict/foo"].mean(0))
+    column_means = sorted(events_dict["strict/foo"].mean(axis=0))
 
     assert_means = f"load_tb_events() data has unexpected mean {column_means}"
     assert column_means == pytest.approx([1.488, 2.459, 3.481], abs=1e-3), assert_means
@@ -182,7 +184,7 @@ def test_load_tb_events_invalid_inputs() -> None:
 
     # ValueError when given invalid handle_dup_steps value
     with pytest.raises(ValueError, match="unexpected handle_dup_steps="):
-        load_tb_events(glob("tests/runs/strict/run_*"), handle_dup_steps="invalid")
+        load_tb_events(glob("tests/runs/strict/run_*"), handle_dup_steps="invalid")  # ty: ignore[invalid-argument-type]
 
     # ValueError when given invalid min_runs_per_step value
     for r_min in (0, -1):
