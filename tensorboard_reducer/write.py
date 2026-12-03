@@ -4,197 +4,143 @@ from __future__ import annotations
 
 import os
 import shutil
-import sys
+import time
 
 import pandas as pd
+from tensorboard.compat.proto.event_pb2 import Event  # ty: ignore[missing-module-member]
+from tensorboard.compat.proto.summary_pb2 import Summary  # ty: ignore[missing-module-member]
+from tensorboard.summary.writer.event_file_writer import EventFileWriter
 from tqdm import tqdm
 
-_known_extensions = (".csv", ".json", ".xlsx")
+DATA_EXTENSIONS = (".csv", ".json", ".xlsx")
+
+
+def data_file_ext(path: str) -> str | None:
+    """Return the data file extension in path's file name (e.g. .csv in x.csv.gz)."""
+    name = os.path.basename(path).lower()
+    return next((ext for ext in DATA_EXTENSIONS if ext in name), None)
 
 
 def _rm_rf_or_raise(path: str, *, overwrite: bool) -> None:
-    """Remove the directory tree below dir if overwrite is True.
-
-    Args:
-        path (str): The directory whose children will be removed if overwrite=True.
-        overwrite (bool): Whether to overwrite existing.
+    """Delete path if overwrite and it looks like output of this package, else raise.
 
     Raises:
         FileExistsError: If path exists and overwrite=False.
+        ValueError: If overwrite=True but path is neither a data file nor a directory
+            of only TensorBoard event files.
     """
-    if os.path.exists(path):  # True if dir is either file or directory
-        # for safety, check dir is either TensorBoard run or CSV file
-        # to make it harder to delete files not created by this program
-        is_tb_dir = os.path.isdir(path) and all(
-            x.startswith("events.out") for x in os.listdir(path)
+    is_dir = os.path.isdir(path)
+    if not is_dir and not os.path.isfile(path):
+        return
+    if not overwrite:
+        raise FileExistsError(
+            f"'{path}' already exists, pass overwrite=True (-f/--overwrite in CLI) to "
+            "proceed anyway"
         )
-        # use `ext in path` instead of endswith() to handle compressed files
-        # (.csv.gz, .json.bz2, etc.)
-        is_data_file = any(ext in path.lower() for ext in _known_extensions)
-
-        if overwrite and (is_data_file or is_tb_dir):
-            if os.path.isdir(path):
-                shutil.rmtree(path)
-            else:
-                os.remove(path)
-        elif overwrite:
-            raise ValueError(
-                f"Received the overwrite flag but the content of '{path}' does not "
-                "look like it was written by this program. Please make sure you really "
-                f"want to delete '{path}' and then do so manually."
-            )
-        else:
-            raise FileExistsError(
-                f"'{path}' already exists, pass overwrite=True"
-                " (-f/--overwrite in CLI) to proceed anyway"
-            )
+    # only delete what this package writes: TensorBoard run dirs and data files
+    if is_dir and all(name.startswith("events.out") for name in os.listdir(path)):
+        shutil.rmtree(path)
+    elif not is_dir and data_file_ext(path):
+        os.remove(path)
+    else:
+        raise ValueError(
+            f"Received the overwrite flag but '{path}' does not look like it was "
+            f"written by this program. Make sure you want to delete '{path}' and then "
+            "do so manually."
+        )
 
 
 def write_tb_events(
-    data_to_write: dict[str, dict[str, pd.DataFrame]],
+    data_to_write: dict[str, dict[str, pd.Series]],
     out_dir: str,
     *,
     overwrite: bool = False,
     verbose: bool = False,
 ) -> list[str]:
-    """Write a dictionary with tags as keys and reduced TensorBoard scalar data
-    as values to disk as a new TensorBoard event file in a newly created or
-    overwritten `out_dir` directory (depending on `overwrite`).
+    """Write reduced scalars to new TensorBoard runs, one per reduce op.
 
-    Inspired by https://stackoverflow.com/a/48774926.
+    If data_to_write holds both mean and std, std is written as two runs
+    'mean+std' and 'mean-std' instead.
 
     Args:
-        data_to_write (dict[str, dict[str, pd.DataFrame]]): Data to write to disk.
-            Assumes 1st-level keys are reduce ops (mean, std, ...) and 2nd-level are
-            TensorBoard tags.
-        out_dir (str): Name of the directory to save the new reduced run data. Will
-            have the reduce op name (e.g. '-mean'/'-std') appended.
-        overwrite (bool): Whether to overwrite existing reduction directories.
-            Defaults to False.
-        verbose (bool): Whether to print the paths to new TensorBoard event file.
-            Defaults to False.
+        data_to_write (dict[str, dict[str, pd.Series]]): Reduced scalars keyed by
+            reduce op (mean, std, ...) then tag, as returned by reduce_events().
+        out_dir (str): Path prefix of the new runs. Each run gets the op name
+            appended, e.g. 'out-mean', or 'out/mean' if out_dir ends in a separator.
+        overwrite (bool): Whether to overwrite existing runs. Defaults to False.
+        verbose (bool): Whether to print progress and the new run paths. Defaults
+            to False.
 
     Returns:
-        list[str]: List of paths to the new TensorBoard event files.
+        list[str]: Paths of the new TensorBoard run directories.
     """
-    try:
-        from torch.utils.tensorboard import SummaryWriter  # noqa: PLC0415
-    except ImportError:
-        try:
-            from tensorflow.summary import SummaryWriter  # noqa: PLC0415
-        except ImportError:
-            raise ImportError(
-                "Cannot import SummaryWriter from torch nor tensorflow. "
-                "Install either to create new TensorBoard event files."
-            ) from None
-    out_dirs: list[str] = []
-    data_to_write = data_to_write.copy()  # make copy since we modify std data in place
+    runs = dict(data_to_write)
+    if {"mean", "std"} <= runs.keys():
+        means, stds = runs["mean"], runs.pop("std")
+        runs["mean+std"] = {tag: mean + stds[tag] for tag, mean in means.items()}
+        runs["mean-std"] = {tag: mean - stds[tag] for tag, mean in means.items()}
 
-    out_dir_op_connector = "" if out_dir.endswith(("/", "\\")) else "-"
-
-    # handle std reduction separately as we use writer.add_scalars to write mean +/- std
-    if {"mean", "std"}.issubset(data_to_write):
-        mean_dict = data_to_write["mean"]
-        # remove std from data_to_write so we don't write it twice
-        std_dict = data_to_write.pop("std")
-
-        for sign, symbol in ((1, "+"), (-1, "-")):
-            std_out_dir = f"{out_dir}{out_dir_op_connector}mean{symbol}std"
-            if verbose:
-                print(f"Writing mean{symbol}std reduction to disk...", file=sys.stderr)
-
-            _rm_rf_or_raise(std_out_dir, overwrite=overwrite)
-            out_dirs.append(std_out_dir)
-
-            writer = SummaryWriter(std_out_dir)
-
-            for (tag, means), stds in zip(
-                mean_dict.items(), std_dict.values(), strict=True
-            ):
-                # we can safely zip(means, stds): they have the same length and same
-                # step values because the same data went into both reductions
-                for (step, mean), std in zip(
-                    means.items(), stds.to_numpy(), strict=True
-                ):
-                    writer.add_scalar(tag, mean + sign * std, step)
-
-            writer.close()
-
-    # loop over each reduce operation (e.g. mean, min, max, median)
-    for op, events_dict in (pbar := tqdm(data_to_write.items(), disable=not verbose)):
-        pbar.set_description(f"Writing {op} reduction to disk")
-        op_out_dir = f"{out_dir}{out_dir_op_connector}{op}"
+    separator = "" if out_dir.endswith(("/", "\\")) else "-"
+    out_dirs = []
+    for op, tag_series in tqdm(runs.items(), disable=not verbose, desc="Writing runs"):
+        op_out_dir = f"{out_dir}{separator}{op}"
+        _rm_rf_or_raise(op_out_dir, overwrite=overwrite)
+        writer = EventFileWriter(op_out_dir)
+        for tag, series in tag_series.items():
+            for step, value in series.items():
+                summary = Summary(
+                    value=[Summary.Value(tag=tag, simple_value=float(value))]
+                )
+                writer.add_event(
+                    Event(wall_time=time.time(), step=int(step), summary=summary)
+                )
+        writer.close()
         out_dirs.append(op_out_dir)
 
-        _rm_rf_or_raise(op_out_dir, overwrite=overwrite)
-
-        writer = SummaryWriter(op_out_dir)
-
-        for tag, series in events_dict.items():
-            for step, value in series.items():
-                writer.add_scalar(tag, value, step)
-
-        # Important for allowing write_events() to overwrite. Without it,
-        # try_rmtree will raise OSError: [Errno 16] Device or resource busy
-        # trying to delete the existing out_dir.
-        writer.close()
-
     if verbose:
-        out_str = "\n- ".join(out_dirs)
-        print(f"Created new TensorBoard event files in\n- {out_str}")
-
+        print("Created new TensorBoard runs in\n- " + "\n- ".join(out_dirs))
     return out_dirs
 
 
 def write_data_file(
-    data_to_write: dict[str, dict[str, pd.DataFrame]],
+    data_to_write: dict[str, dict[str, pd.Series]],
     out_path: str,
     *,
     overwrite: bool = False,
     verbose: bool = False,
 ) -> str:
-    """Writes reduced TensorBoard data passed as dict of dicts to a CSV file.
+    """Write reduced scalars to a CSV, JSON or Excel file.
 
-    Use `pandas.read_csv("path/to/file.csv", header=[0, 1], index_col=0)` to read CSV
-    data back into a multi-index dataframe.
+    Columns have two levels: tag, then reduce op. Read a CSV back into the same
+    multi-index DataFrame with `pd.read_csv(path, header=[0, 1], index_col=0)`.
 
     Args:
-        data_to_write (dict[str, dict[str, pd.DataFrame]]): Data to write to disk.
-            Assumes 1st-level keys are reduce ops (mean, std, ...) and 2nd-level are
-            TensorBoard tags.
-        out_path (str): CSV, JSON or Excel file path where the reduced data will be
-            written. Supports all compression formats that Pandas supports. Simply
-            change the file extension. For example .csv.gz, .csv.gzip, .json.bz2, etc.
-        overwrite (bool): Whether to overwrite existing reduction directories.
-            Defaults to False.
-        verbose (bool): Whether to print the path to new data file. Defaults to False.
+        data_to_write (dict[str, dict[str, pd.Series]]): Reduced scalars keyed by
+            reduce op (mean, std, ...) then tag, as returned by reduce_events().
+        out_path (str): .csv, .json or .xlsx path. Compressed CSV/JSON like .csv.gz
+            or .json.bz2 work too (pandas infers compression from the extension).
+        overwrite (bool): Whether to overwrite an existing file. Defaults to False.
+        verbose (bool): Whether to print the path of the new file. Defaults to False.
 
     Returns:
-        str: Path to the new data file.
+        str: Path of the new data file.
     """
+    ext = data_file_ext(out_path)
+    if ext is None:
+        raise ValueError(
+            f"{out_path=} has unknown extension, should be one of {DATA_EXTENSIONS} "
+            "or compressed versions thereof like '.csv.gz', '.json.bz2', etc."
+        )
     _rm_rf_or_raise(out_path, overwrite=overwrite)
 
-    # create multi-index dataframe from event data with reduce op names as 1st-level col
-    # names and tag names as 2nd level
-    dict_of_dfs = {op: pd.DataFrame(dic) for op, dic in data_to_write.items()}
-    df_out = pd.concat(dict_of_dfs, axis=1)
-    if isinstance(df_out.columns, pd.MultiIndex):
-        df_out.columns = df_out.columns.swaplevel(i=0, j=1)
+    df_out = pd.concat(
+        {op: pd.DataFrame(tag_series) for op, tag_series in data_to_write.items()},
+        axis=1,
+    ).swaplevel(axis=1)
     df_out.index.name = "step"
-
-    # let pandas handle compression inference from extensions (.csv.gz, .json.bz2, etc.)
-    basename = os.path.basename(out_path)
-    if ".csv" in basename.lower():
-        df_out.to_csv(out_path)
-    elif ".json" in basename.lower():
-        df_out.to_json(out_path)
-    elif ".xlsx" in out_path.lower():
-        df_out.to_excel(out_path)
-    else:
-        raise ValueError(
-            f"{out_path=} has unknown extension, should be one of {_known_extensions} "
-            " or compressed versions thereof like '.csv.gz', '.json.bz2', etc."
-        )
+    {".csv": df_out.to_csv, ".json": df_out.to_json, ".xlsx": df_out.to_excel}[ext](
+        out_path
+    )
     if verbose:
         print(f"Created new data file at {out_path!r}")
     return out_path

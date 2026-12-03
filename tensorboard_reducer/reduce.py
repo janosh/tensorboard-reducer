@@ -1,4 +1,4 @@
-"""Reduce TensorBoard scalar data across runs with numpy operations."""
+"""Reduce TensorBoard scalar data across runs with pandas reductions."""
 
 from __future__ import annotations
 
@@ -15,36 +15,26 @@ def reduce_events(
     reduce_ops: str | Sequence[str],
     *,
     verbose: bool = False,
-) -> dict[str, dict[str, pd.DataFrame]]:
-    """Perform numpy reduce operations along the last dimension of each array in a
-    dictionary of scalar TensorBoard event data. Each array (1 per run) enters this
-    function with shape (n_steps, n_runs) and it returns a dict of len(reduce_ops)
-    subdicts each with keys named after scalar quantities (loss, accuracy, etc.) holding
-    arrays with shape (n_steps,).
+) -> dict[str, dict[str, pd.Series]]:
+    """Reduce each tag's (n_steps, n_runs) DataFrame across runs.
 
     Args:
-        events_dict (dict[str, pd.DataFrame]): Dict of arrays to reduce.
-        reduce_ops (str | list[str]): Names of numpy reduce ops. E.g. mean, std, min,
-            max, ... Can be a single string or a sequence of strings.
+        events_dict (dict[str, pd.DataFrame]): Map from tags to DataFrames of shape
+            (n_steps, n_runs), as returned by load_tb_events().
+        reduce_ops (str | Sequence[str]): Names of DataFrame reductions, e.g. mean,
+            std, min, max, median.
         verbose (bool, optional): Whether to print progress. Defaults to False.
 
     Returns:
-        dict[str, dict[str, pd.DataFrame]]: Dict of dicts where each subdict holds one
-            reduced array for each of the specified reduce ops, e.g.
-            {"loss": {"mean": arr.mean(-1), "std": arr.std(-1)}}.
+        dict[str, dict[str, pd.Series]]: Reduced series of length n_steps keyed by op
+            then tag, e.g. {"mean": {"loss": df.mean(axis=1)}, "std": {...}}.
     """
-    # Handle case where reduce_ops is a single string
     if isinstance(reduce_ops, str):
         reduce_ops = [reduce_ops]
-
-    reductions: dict[str, dict[str, pd.DataFrame]] = {}
-
-    for op in reduce_ops:
-        reductions[op] = {}
-
-        for tag, df in events_dict.items():
-            reductions[op][tag] = getattr(df, op)(axis=1)
-
+    reductions = {
+        op: {tag: getattr(df, op)(axis=1) for tag, df in events_dict.items()}
+        for op in reduce_ops
+    }
     if verbose:
         print(
             f"Reduced {len(events_dict)} scalars with {len(reduce_ops)} operations:"

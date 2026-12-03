@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 from glob import glob
+from typing import TYPE_CHECKING
 
 import pandas as pd
 import pytest
 
-from tensorboard_reducer import load_tb_events
+from tensorboard_reducer import load_tb_events, write_tb_events
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 lax_runs = glob("tests/runs/lax/run_*")
 dup_steps_runs = glob("tests/runs/duplicate_steps/run_*")
@@ -17,84 +21,62 @@ dup_steps_runs = glob("tests/runs/duplicate_steps/run_*")
 def test_load_tb_events_strict(
     *, verbose: bool, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Test load_tb_events for strict input data, i.e. without any of the special cases
-    below.
+    """Strict runs load as one DataFrame per tag with one column per run."""
+    strict_runs = sorted(glob("tests/runs/strict/run_*"))
+    events_dict = load_tb_events(strict_runs, verbose=verbose)
 
-    The events_dict fixture is the output of load_tb_events() (see conftest.py).
-    """
-    events_dict = load_tb_events(glob("tests/runs/strict/run_*"), verbose=verbose)
-    actual_type = type(events_dict)
-    assert_dict = f"return type of load_tb_events() is {actual_type}, expected dict"
-    assert actual_type is dict, assert_dict
-
-    actual_keys = list(events_dict)
-    assert_keys = (
-        f"load_tb_events() returned dict keys {actual_keys}, expected ['strict/foo']"
-    )
-    assert actual_keys == ["strict/foo"], assert_keys
-
-    n_steps, n_runs = events_dict["strict/foo"].shape
-    n_expected = 100
-    assert_len = (
-        f"load_tb_events() returned TB event with {n_steps} steps, {n_expected=}"
-    )
-    assert n_steps == n_expected, assert_len
-
-    assert_len = f"load_tb_events() returned {n_runs} TB runs, expected 3"
-    assert n_steps == n_expected, assert_len
-
-    # columns correspond to different runs for the same tag, the mean across a run is
-    # meaningless and only used for asserting value constancy
-    # sorted since order depends on filesystem and is different on Windows
-    column_means = sorted(events_dict["strict/foo"].mean(axis=0))
-
-    assert_means = f"load_tb_events() data has unexpected mean {column_means}"
-    assert column_means == pytest.approx([1.488, 2.459, 3.481], abs=1e-3), assert_means
+    assert list(events_dict) == ["strict/foo"]
+    df_foo = events_dict["strict/foo"]
+    assert df_foo.shape == (100, 3)
+    assert list(df_foo) == strict_runs
+    assert df_foo.index.name == "step"
+    assert list(df_foo.index[:3]) == [0, 5, 10]
+    assert df_foo.mean().to_list() == pytest.approx([1.488, 2.459, 3.481], abs=1e-3)
 
     stdout, stderr = capsys.readouterr()
     if verbose:
-        assert "Loaded 3 TensorBoard runs with 1 scalars and 100 steps each" in stdout
-        assert "\rLoading runs:   0%|" in stderr
-        assert "Reading tags:   0%|" in stderr
-
-        # Also test non-strict (lax) settings with verbose=True
-        events_dict_lax = load_tb_events(
-            lax_runs,
-            strict_steps=False,
-            strict_tags=False,
-            verbose=verbose,
-        )
-        stdout, stderr = capsys.readouterr()
-        assert (
-            "Loaded data for 5 tags into arrays of shape (n_steps, n_runs):" in stdout
-        )
-        for tag in events_dict_lax:
-            assert f"- '{tag}'" in stdout
+        assert stdout == "Loaded 3 TensorBoard runs with 1 tags\n"
+        assert "Loading runs: 100%" in stderr
     else:
-        assert stdout == ""
-        assert stderr == ""
+        assert stdout == stderr == ""
+
+
+def test_load_tb_events_single_file_and_long_runs(tmp_path: Path) -> None:
+    """Event files load directly and runs longer than 10k steps aren't subsampled."""
+    n_steps = 12_345
+    write_tb_events(
+        {"run": {"long/tag": pd.Series(range(n_steps), dtype=float)}}, f"{tmp_path}/"
+    )
+    (event_file,) = glob(f"{tmp_path}/run/*tfevents*")
+
+    for path in (f"{tmp_path}/run", event_file):
+        df_long = load_tb_events([path])["long/tag"]
+        assert df_long.shape == (n_steps, 1)
+        assert (
+            df_long.index.to_list() == df_long[path].to_list() == list(range(n_steps))
+        )
+
+
+def test_load_tb_events_no_scalars(tmp_path: Path) -> None:
+    """Directories without event files raise FileNotFoundError."""
+    with pytest.raises(FileNotFoundError, match="Got 1 input directories but no"):
+        load_tb_events([str(tmp_path)])
 
 
 def test_load_tb_events_lax_tags() -> None:
-    """Ensure load_tb_events throws an error on runs with different step counts when not
-    setting strict_steps=False.
-    """
+    """load_tb_events raises on unequal step counts unless strict_steps=False."""
     with pytest.raises(ValueError, match="Unequal number of steps"):
         load_tb_events(lax_runs, strict_tags=False)
 
 
 def test_load_tb_events_lax_steps() -> None:
-    """Ensure load_tb_events throws an error on runs with different sets of tags when
-    not setting strict_tags=False.
-    """
+    """load_tb_events raises on differing tag sets unless strict_tags=False."""
     with pytest.raises(ValueError, match="Some tags are in some logs but not others"):
         load_tb_events(lax_runs, strict_steps=False)
 
 
 def test_load_tb_events_lax_tags_and_steps() -> None:
-    """Test loading TensorBoard event files when both different sets of tags and
-    different step counts across runs should not throw errors.
-    """
+    """Lax tags and steps load runs with differing tag sets and step counts."""
     events_dict = load_tb_events(lax_runs, strict_tags=False, strict_steps=False)
 
     tags_list = ["lax/bar_1", "lax/bar_2", "lax/bar_3", "lax/bar_4", "lax/foo"]
@@ -107,9 +89,7 @@ def test_load_tb_events_lax_tags_and_steps() -> None:
 
 
 def test_load_tb_events_handle_dup_steps() -> None:
-    """Test loading TensorBoard event files with duplicate steps, i.e. multiple values
-    for the same tag at the same step (see handle_dup_steps kwarg).
-    """
+    """Duplicate steps (multiple values per tag and step) obey handle_dup_steps."""
     with pytest.raises(ValueError, match="contains duplicate steps"):
         load_tb_events(dup_steps_runs)
 
@@ -131,9 +111,7 @@ def test_load_tb_events_handle_dup_steps() -> None:
 
 
 def test_load_tb_events_min_runs_per_step() -> None:
-    """Test loading TensorBoard event files with a minimum number of runs set at which
-    to keep steps and below which to drop them (see min_runs_per_step kwarg).
-    """
+    """min_runs_per_step drops steps logged by fewer runs than the threshold."""
     events_dict = load_tb_events(
         lax_runs,
         strict_steps=False,

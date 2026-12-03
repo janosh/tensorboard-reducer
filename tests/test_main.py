@@ -31,11 +31,13 @@ def test_main(tmp_path: Path, out_path_flag: str) -> None:
 
 @pytest.mark.parametrize("overwrite_flag", ["--overwrite", "-f"])
 def test_main_overwrite(tmp_path: Path, overwrite_flag: str) -> None:
+    """CLI accepts both overwrite flag spellings."""
     main([*strict_runs, "-o", f"{tmp_path}/strict", overwrite_flag])
 
 
 @pytest.mark.parametrize("reduce_ops_flag", ["--reduce-ops", "-r"])
 def test_main_multi_reduce(tmp_path: Path, reduce_ops_flag: str) -> None:
+    """CLI writes one out_dir per reduce op (two for std)."""
     reduce_ops = sorted(["mean", "std", "min", "max"])
     out_dir = f"{tmp_path}{os.path.sep}strict"
 
@@ -56,6 +58,7 @@ def test_main_multi_reduce(tmp_path: Path, reduce_ops_flag: str) -> None:
 
 
 def test_main_lax(tmp_path: Path) -> None:
+    """CLI only accepts lax runs when both --lax-tags and --lax-steps are set."""
     out_dir = f"{tmp_path}{os.path.sep}lax"
     with pytest.raises(ValueError, match="Some tags are in some logs but not others"):
         main([*lax_runs, "-o", out_dir])
@@ -72,13 +75,24 @@ def test_main_lax(tmp_path: Path) -> None:
     assert os.path.isdir(f"{out_dir}-mean")
 
 
-def test_main_lax_csv_output(tmp_path: Path) -> None:
-    out_file = f"{tmp_path}/lax.csv"
+@pytest.mark.parametrize("extension", [".csv", ".json.gz"])
+def test_main_lax_data_file_output(tmp_path: Path, extension: str) -> None:
+    """CLI writes data file paths as one file, not as TensorBoard runs."""
+    out_file = f"{tmp_path}/lax{extension}"
 
     main([*lax_runs, "-o", out_file, "--lax-tags", "--lax-steps", "-r", "mean,std"])
 
-    # make sure CSV file was created
-    assert os.path.isfile(out_file)
+    assert os.listdir(tmp_path) == [f"lax{extension}"]
+
+
+def test_main_requires_outpath(capsys: pytest.CaptureFixture[str]) -> None:
+    """CLI exits with a usage error when -o/--outpath is missing."""
+    with pytest.raises(SystemExit) as exc_info:
+        main(strict_runs)
+    assert exc_info.value.code == 2
+    assert (
+        "the following arguments are required: -o/--outpath" in capsys.readouterr().err
+    )
 
 
 @pytest.mark.parametrize("arg", ["-v", "--version"])

@@ -19,11 +19,13 @@ REDUCE_OPS = ("mean", "std", "median")
 # https://docs.pytest.org/en/6.2.x/fixture.html#fixture-scopes
 @pytest.fixture(scope="session")
 def events_dict() -> dict[str, pd.DataFrame]:
+    """Scalar data loaded from the strict test runs."""
     return tbr.load_tb_events(glob("tests/runs/strict/run_*"))
 
 
 @pytest.fixture(scope="session")
 def reduced_events(
     events_dict: dict[str, pd.DataFrame],
-) -> dict[str, dict[str, pd.DataFrame]]:
+) -> dict[str, dict[str, pd.Series]]:
+    """Strict test runs reduced with REDUCE_OPS."""
     return tbr.reduce_events(events_dict, REDUCE_OPS)

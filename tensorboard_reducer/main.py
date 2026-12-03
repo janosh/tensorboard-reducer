@@ -7,59 +7,51 @@ from importlib.metadata import version
 
 from tensorboard_reducer.load import load_tb_events
 from tensorboard_reducer.reduce import reduce_events
-from tensorboard_reducer.write import write_data_file, write_tb_events
+from tensorboard_reducer.write import data_file_ext, write_data_file, write_tb_events
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Implement tb-reducer CLI.
+    """Run the tb-reducer CLI.
 
     Args:
-        argv (list[str], optional): Command line arguments. Defaults to None.
+        argv (list[str], optional): Command line arguments. Defaults to sys.argv.
 
     Returns:
-        int: 0 if successful else error code
+        int: 0 on success.
     """
     parser = ArgumentParser(
         "TensorBoard Reducer",
-        description="Compute reduced statistics (mean, std, min, max, median, etc.) of "
-        "multiple TensorBoard runs matching a directory glob pattern.",
+        description="Compute statistics (mean, std, min, max, median, etc.) across "
+        "multiple TensorBoard runs.",
     )
-
     parser.add_argument(
         "input_dirs",
         nargs="+",
-        help=(
-            "List of run directories to reduce. Use shell expansion (e.g. "
-            "runs/of_some_model/*) to glob as many directories as required."
-        ),
+        help="Run directories to reduce. Use shell globs like runs/my_model/* to pass "
+        "many.",
     )
     parser.add_argument(
         "-o",
         "--outpath",
-        help=(
-            "File or directory where to save output on disk. Will save as a CSV file "
-            "if path ends in '.csv' extension or else as TensorBoard run directories, "
-            "one for each reduce op suffixed by the op's name, e.g. 'outpath-mean', "
-            "'outpath-max', etc. If output format is CSV, the output file will have a "
-            "two-level header containing one column for each combination of tag and "
-            "reduce operation with tag name in first and reduce op in second level."
-        ),
+        required=True,
+        help="Where to save the reduction. Paths ending in .csv, .json or .xlsx (also "
+        "compressed, e.g. .csv.gz) write one file with a (tag, reduce op) column "
+        "header. Any other path writes one TensorBoard run per reduce op, suffixed by "
+        "the op's name, e.g. 'outpath-mean', 'outpath-max'.",
     )
     parser.add_argument(
         "-r",
         "--reduce-ops",
-        type=lambda s: s.split(","),
+        type=lambda ops: ops.split(","),
         default=["mean"],
-        help="Comma-separated names of numpy reduction ops (mean, std, min, max, ...). "
-        "Default is mean. Each reduction is written to a separate output directory "
-        "suffixed by op name. E.g. if outpath='reduced-run', the mean reduction will "
-        "be written to 'reduced-run-mean'.",
+        help="Comma-separated names of reductions (mean, std, min, max, median, ...). "
+        "Default: mean.",
     )
     parser.add_argument(
         "-f",
         "--overwrite",
         action="store_true",
-        help="Whether to overwrite existing reduction directories.",
+        help="Overwrite existing output runs or files.",
     )
     parser.add_argument(
         "--lax-tags",
@@ -69,44 +61,30 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--lax-steps",
         action="store_true",
-        help="Don't error if equal tags across different runs have unequal numbers of "
-        "steps.",
+        help="Don't error if a tag has unequal numbers of steps across runs.",
     )
     parser.add_argument(
         "--handle-dup-steps",
         choices=("keep-first", "keep-last", "mean"),
-        default=None,
-        help="How to handle duplicate values recorded for the same tag and step in a "
-        "single run. 'keep-first/last' will keep the first/last occurrence of "
-        "duplicate steps while 'mean' compute their mean. Default behavior is to raise "
-        "an error on duplicate steps.",
+        help="How to handle several values logged for the same tag and step in one "
+        "run: keep the first or last, or take their mean. Default: raise an error.",
     )
     parser.add_argument(
         "--min-runs-per-step",
         type=int,
-        default=None,
-        help="Minimum number of runs across which a given step must be recorded to be "
-        "kept. Steps present across less runs are dropped. Only plays a role if "
-        "strict_steps=False. Warning: Be aware with this setting, you'll be reducing "
-        "variable number of runs, however many recorded a value for a given step as "
-        "long as there are at least --min-runs-per-step. That is, the statistics of a "
-        "reduction will change mid-run. Say you're plotting the mean of an error "
-        "curve, the sample size of that mean will drop from, say, 10 down to 4 "
-        "mid-plot if 4 of your models trained for longer than the rest. Be sure to "
-        "remember when using this.",
+        help="With --lax-steps, keep steps recorded by at least this many runs "
+        "instead of only steps recorded by all runs. Warning: reductions then use a "
+        "varying number of runs, e.g. a mean's sample size drops mid-curve when some "
+        "runs trained longer than others.",
     )
+    parser.add_argument("--verbose", action="store_true", help="Print progress.")
     parser.add_argument(
-        "--verbose", action="store_true", help="Whether to print progress."
-    )
-
-    tb_version = version("tensorboard_reducer")
-
-    parser.add_argument(
-        "-v", "--version", action="version", version=f"%(prog)s v{tb_version}"
+        "-v",
+        "--version",
+        action="version",
+        version=f"%(prog)s v{version('tensorboard-reducer')}",
     )
     args = parser.parse_args(argv)
-
-    out_path, overwrite, reduce_ops = args.outpath, args.overwrite, args.reduce_ops
 
     events_dict = load_tb_events(
         args.input_dirs,
@@ -116,14 +94,9 @@ def main(argv: list[str] | None = None) -> int:
         min_runs_per_step=args.min_runs_per_step,
         verbose=args.verbose,
     )
-
-    reduced_events = reduce_events(events_dict, reduce_ops, verbose=args.verbose)
-
-    common_kwds = {"overwrite": overwrite, "verbose": args.verbose}
-    if out_path.endswith(".csv"):
-        write_data_file(reduced_events, out_path, **common_kwds)
-    else:
-        write_tb_events(reduced_events, out_path, **common_kwds)
+    reduced_events = reduce_events(events_dict, args.reduce_ops, verbose=args.verbose)
+    write = write_data_file if data_file_ext(args.outpath) else write_tb_events
+    write(reduced_events, args.outpath, overwrite=args.overwrite, verbose=args.verbose)
     return 0
 
 
