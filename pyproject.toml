@@ -26,58 +26,103 @@ classifiers = [
   "Programming Language :: Python :: 3.14",
 ]
 requires-python = ">=3.11"
-dependencies = ["numpy>=1.19", "pandas>=1.0.0", "tensorboard>=2.0", "tqdm>=4.0"]
+dependencies = ["pandas>=3.1.2", "tensorboard>=2.21.0", "tqdm>=4.70.1"]
 
 [project.urls]
 Homepage = "https://github.com/janosh/tensorboard-reducer"
 Package = "https://pypi.org/project/tensorboard-reducer"
 
 [project.optional-dependencies]
-test = ["pytest", "pytest-cov", "torch>=1.6"]
+test = ["pytest", "pytest-cov"]
 excel = ["openpyxl"]
 
 [project.scripts]
 tb-reducer = "tensorboard_reducer:main"
 
 [build-system]
-requires = ["uv_build>=0.11.21"]
+requires = ["uv_build>=0.13.12"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
 module-name = "tensorboard_reducer"
 module-root = ""
 
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-addopts = "-p no:warnings"
-
-[tool.ruff]
-target-version = "py311"
-
 [tool.ruff.lint]
 select = ["ALL"]
 ignore = [
-  "C901",
-  "COM812",
-  "D205",    # 1 blank line required between summary line and description
-  "EM101",
-  "EM102",
-  "PLR0912",
-  "PLR0913",
-  "PLR0915",
-  "PTH",
-  "T201",
-  "TRY003",
+  "COM812", # conflicts with ruff format
+  "CPY001", # no per-file copyright headers, license file covers the repo
+  "EM",     # inline exception messages read better than msg = ... indirection
+  "PTH",    # house style: os.path over pathlib
+  "TRY003", # long exception messages are the point, no custom exception classes
 ]
 pydocstyle.convention = "google"
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*" = ["D103", "D104", "FBT001", "INP001", "S101"]
-"__init__.py" = ["F401"]
-
-[tool.ty.rules]
-unused-ignore-comment = "warn"
+"tensorboard_reducer/{load,reduce,write}.py" = ["T201"] # verbose=True prints progress
+"__init__.py" = ["F401"]                                  # public API re-exports
+"examples/*" = ["PLR0913", "PLR0917", "T201"]             # demo notebooks
+"tests/*" = ["FBT001", "PLR2004", "S101"]                 # bool params, literal expected values, pytest asserts
+"tests/runs/_generate_test_data.py" = ["INP001"]          # standalone script
 
 [tool.ty.analysis]
-# optional deps used only in examples or as fallbacks, not installed in the isolated check env
-allowed-unresolved-imports = ["matplotlib.**", "torchvision.**", "wandb.**", "tensorflow.**"]
+# used only in example notebooks and the test data generator, not installed in the isolated check env
+allowed-unresolved-imports = ["functorch.**", "matplotlib.**", "torch.**", "torchvision.**", "wandb.**"]
+
+[tool.prek]
+default_install_hook_types = ["pre-commit", "commit-msg"]
+
+[[tool.prek.repos]]
+repo = "https://github.com/astral-sh/ruff-pre-commit"
+rev = "v0.17.6"
+hooks = [
+  { id = "ruff-check", args = ["--fix"] },
+  { id = "ruff-format" },
+]
+
+[[tool.prek.repos]]
+repo = "builtin"
+hooks = [
+  { id = "check-case-conflict" },
+  { id = "check-symlinks" },
+  { id = "check-yaml" },
+  { id = "end-of-file-fixer" },
+  { id = "mixed-line-ending" },
+  { id = "trailing-whitespace" },
+  { id = "destroyed-symlinks" },
+]
+
+[[tool.prek.repos]]
+repo = "https://github.com/codespell-project/codespell"
+rev = "v2.4.3"
+
+[[tool.prek.repos.hooks]]
+id = "codespell"
+stages = ["pre-commit", "commit-msg"]
+exclude_types = ["jupyter"]
+args = ["--check-filenames"]
+
+[[tool.prek.repos]]
+repo = "https://github.com/crate-ci/typos"
+rev = "v1.53.0"
+hooks = [
+  # args = []: drop manifest's --write-changes, report typos instead of auto-fixing
+  { id = "typos", args = [] },
+]
+
+[[tool.prek.repos]]
+repo = "https://github.com/kynan/nbstripout"
+rev = "0.9.2"
+hooks = [
+  { id = "nbstripout", args = ["--drop-empty-cells", "--keep-output"] },
+]
+
+[[tool.prek.repos]]
+repo = "https://github.com/astral-sh/ty-pre-commit"
+rev = "v1.0.0"
+hooks = [
+  # --isolated: don't create/update uv.lock or the local .venv
+  # --extra test: make pytest resolvable by ty
+  # env: override global UV_FROZEN=1 (would require a uv.lock) and UV_NO_SYNC=1 (would skip installing deps)
+  { id = "ty", args = ["--isolated", "--extra", "test"], env = { UV_FROZEN = "0", UV_NO_SYNC = "0" } },
+]

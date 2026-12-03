@@ -7,11 +7,11 @@ import itertools
 import os
 from typing import TYPE_CHECKING
 
+import numpy as np
 import pandas as pd
 import pytest
 
 import tensorboard_reducer as tbr
-from tests.conftest import REDUCE_OPS
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -19,53 +19,60 @@ if TYPE_CHECKING:
 
 @pytest.mark.parametrize("verbose", [True, False])
 def test_write_tb_events(
-    reduced_events: dict[str, dict[str, pd.DataFrame]],
+    reduced_events: dict[str, dict[str, pd.Series]],
     tmp_path: Path,
     verbose: bool,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    out_dir = str(tmp_path)
-    tbr.write_tb_events(reduced_events, out_dir, verbose=verbose)
+    """Each reduce op becomes a run (std as mean+/-std) that reads back exactly."""
+    out_dir = f"{tmp_path}/out"
+    out_dirs = tbr.write_tb_events(reduced_events, out_dir, verbose=verbose)
 
-    for op in REDUCE_OPS:
-        if op == "std":
-            continue
-        assert os.path.isdir(f"{out_dir}-{op}"), f"couldn't find {op = } out_dir"
-    if "std" in REDUCE_OPS:
-        assert os.path.isdir(f"{out_dir}-mean+std"), (
-            "couldn't find mean+std reduction out_dir"
-        )
-        assert os.path.isdir(f"{out_dir}-mean-std"), (
-            "couldn't find mean-std reduction out_dir"
-        )
-
-    out_dirs = tbr.write_tb_events(reduced_events, out_dir, overwrite=True)
-
-    assert (
-        len(out_dirs) == len(REDUCE_OPS) + 1
-        if {"mean", "std"}.issubset(REDUCE_OPS)
-        else len(REDUCE_OPS)
+    assert out_dirs == [
+        f"{out_dir}-{op}" for op in ("mean", "median", "mean+std", "mean-std")
+    ]
+    mean, std = (
+        reduced_events["mean"]["strict/foo"],
+        reduced_events["std"]["strict/foo"],
     )
+    expected = {"mean": mean, "median": reduced_events["median"]["strict/foo"]}
+    expected |= {"mean+std": mean + std, "mean-std": mean - std}
+    for op, series in expected.items():
+        df_read = tbr.load_tb_events([f"{out_dir}-{op}"])["strict/foo"]
+        pd.testing.assert_index_equal(df_read.index, series.index, check_names=False)
+        # event files store float32, so compare at float32 precision
+        np.testing.assert_allclose(df_read.iloc[:, 0], series, rtol=1e-7, atol=0)
+
     stdout, stderr = capsys.readouterr()
     if verbose:
-        for op in REDUCE_OPS:
-            if op == "std" and "mean" in REDUCE_OPS:
-                assert "Writing mean+std reduction to disk..." in stderr
-                assert "Writing mean-std reduction to disk..." in stderr
-            else:
-                assert f"Writing {op} reduction to disk:" in stderr
-        assert "Created new TensorBoard event files in\n" in stdout
-        for out_dir in out_dirs:
-            assert f"\n- {out_dir}" in stdout
+        assert (
+            stdout
+            == "Created new TensorBoard runs in\n- " + "\n- ".join(out_dirs) + "\n"
+        )
+        assert "Writing runs: 100%" in stderr
     else:
-        assert stdout == ""
-        assert stderr == ""
+        assert stdout == stderr == ""
+
+    with pytest.raises(FileExistsError, match="already exists, pass overwrite=True"):
+        tbr.write_tb_events(reduced_events, out_dir)
+    assert tbr.write_tb_events(reduced_events, out_dir, overwrite=True) == out_dirs
+
+
+def test_write_tb_events_overwrite_refuses_foreign_dirs(
+    reduced_events: dict[str, dict[str, pd.Series]], tmp_path: Path
+) -> None:
+    """overwrite=True never deletes directories with files this package didn't write."""
+    os.makedirs(f"{tmp_path}/out-mean")
+    open(f"{tmp_path}/out-mean/notes.txt", "w").close()
+    with pytest.raises(ValueError, match="does not look like it was written by this"):
+        tbr.write_tb_events(reduced_events, f"{tmp_path}/out", overwrite=True)
+    assert os.path.isfile(f"{tmp_path}/out-mean/notes.txt")
 
 
 @pytest.mark.parametrize("extension", [".csv", ".json", ".csv.gz", ".json.gz", ".xlsx"])
 @pytest.mark.parametrize("verbose", [True, False])
 def test_write_data_file(
-    reduced_events: dict[str, dict[str, pd.DataFrame]],
+    reduced_events: dict[str, dict[str, pd.Series]],
     extension: str,
     tmp_path: Path,
     verbose: bool,
@@ -107,7 +114,11 @@ def test_write_data_file(
 
 
 def test_write_data_file_with_bad_ext(
-    reduced_events: dict[str, dict[str, pd.DataFrame]],
+    reduced_events: dict[str, dict[str, pd.Series]], tmp_path: Path
 ) -> None:
+    """write_data_file rejects unknown extensions before touching existing files."""
+    out_path = f"{tmp_path}/foo.bad_ext"
+    open(out_path, "w").close()
     with pytest.raises(ValueError, match="has unknown extension, should be one of"):
-        tbr.write_data_file(reduced_events, "foo.bad_ext")
+        tbr.write_data_file(reduced_events, out_path, overwrite=True)
+    assert os.path.isfile(out_path)

@@ -1,3 +1,11 @@
+# /// script
+# dependencies = ["tensorboard", "torch"]
+# ///
+"""Regenerate the TensorBoard runs in tests/runs.
+
+Usage: uv run tests/runs/_generate_test_data.py
+"""
+
 import os
 from shutil import rmtree
 
