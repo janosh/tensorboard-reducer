@@ -132,7 +132,7 @@ def test_load_tb_events_lax_steps() -> None:
     """load_tb_events raises on differing tag sets unless strict_tags=False."""
     run_1, run_2, _ = sorted(lax_runs)
     report = f"{run_1} missing tags: lax/bar_3\n- {run_2} missing tags: lax/bar_1\n"
-    with pytest.raises(ValueError, match=f"not others:\n- {report}"):
+    with pytest.raises(ValueError, match=re.escape(f"not others:\n- {report}")):
         load_tb_events([run_1, run_2], strict_steps=False)
 
 
