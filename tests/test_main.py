@@ -6,6 +6,7 @@ import os
 from glob import glob
 from typing import TYPE_CHECKING
 
+import pandas as pd
 import pytest
 
 from tensorboard_reducer import main
@@ -83,6 +84,17 @@ def test_main_lax_data_file_output(tmp_path: Path, extension: str) -> None:
     main([*lax_runs, "-o", out_file, "--lax-tags", "--lax-steps", "-r", "mean,std"])
 
     assert os.listdir(tmp_path) == [f"lax{extension}"]
+
+
+def test_main_tags_interpolate_n_procs(tmp_path: Path) -> None:
+    """CLI passes --tags, --interpolate-steps and --n-procs on to the loader."""
+    out_file = f"{tmp_path}/lax.csv"
+    flags = ["--tags", "lax/foo", "--interpolate-steps", "--n-procs", "2"]
+    main([*lax_runs, "-o", out_file, *flags])
+
+    df_out = pd.read_csv(out_file, header=[0, 1], index_col=0)
+    assert list(df_out) == [("lax/foo", "mean")]
+    assert df_out.notna().all(axis=None)
 
 
 def test_main_requires_outpath(capsys: pytest.CaptureFixture[str]) -> None:

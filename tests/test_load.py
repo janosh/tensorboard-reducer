@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from glob import glob
 from typing import TYPE_CHECKING
 
@@ -152,6 +153,83 @@ def test_load_tb_events_min_runs_per_step() -> None:
     )
 
 
+def test_load_tb_events_different_steps(tmp_path: Path) -> None:
+    """Runs that log at different steps can be interpolated and come out sorted."""
+    nan = float("nan")
+    runs = {
+        "1": {"loss": pd.Series({0: 0.0, 10: 10.0, 40: 40.0})},
+        "2": {"loss": pd.Series({5: 50.0, 10: 100.0, 20: 200.0, 60: 600.0})},
+    }
+    dirs = write_tb_events(runs, f"{tmp_path}/")
+
+    df_lax = load_tb_events(dirs, strict_steps=False)["loss"]
+    assert df_lax.index.to_list() == [10]
+
+    # all steps between the later first and earlier last step of both runs
+    df_interp = load_tb_events(dirs, interpolate_steps=True)["loss"]
+    expected = pd.DataFrame(
+        {dirs[0]: [5.0, 10, 20, 40], dirs[1]: [50.0, 100, 200, 400]},
+        index=pd.Index([5, 10, 20, 40], name="step"),
+    )
+    pd.testing.assert_frame_equal(df_interp, expected)
+
+    # min_runs_per_step=1 keeps the steps only one run spans, without extrapolating
+    steps = [0, 5, 10, 20, 40, 60]
+    for interpolate_steps, run_1 in (
+        (False, [0, nan, 10, nan, 40, nan]),
+        (True, [0, 5, 10, 20, 40, nan]),
+    ):
+        df_any = load_tb_events(
+            dirs,
+            strict_steps=False,
+            min_runs_per_step=1,
+            interpolate_steps=interpolate_steps,
+        )["loss"]
+        assert df_any.index.to_list() == steps
+        assert df_any[dirs[0]].to_list() == pytest.approx(run_1, nan_ok=True)
+
+
+def test_load_tb_events_tags() -> None:
+    """Only requested tags are loaded, in the requested order."""
+    tags = ["lax/foo", "lax/bar_1"]
+    events_dict = load_tb_events(
+        lax_runs, tags=tags, strict_tags=False, strict_steps=False
+    )
+    assert list(events_dict) == tags
+
+    # tags missing from some runs only matter if requested
+    assert list(load_tb_events(lax_runs, tags="lax/foo", strict_steps=False)) == [
+        "lax/foo"
+    ]
+    with pytest.raises(ValueError, match="Some tags are in some logs but not others"):
+        load_tb_events(lax_runs, tags=tags, strict_steps=False)
+
+    with pytest.raises(ValueError, match="Tags not found in any run: typo"):
+        load_tb_events(lax_runs, tags=["lax/foo", "typo"], strict_tags=False)
+
+
+def test_load_tb_events_n_procs() -> None:
+    """Loading with several processes gives the same result as with one."""
+    strict_runs = sorted(glob("tests/runs/strict/run_*"))
+    serial, parallel = (load_tb_events(strict_runs, n_procs=n) for n in (1, 2))
+    assert list(serial) == list(parallel)
+    for tag, df_tag in serial.items():
+        pd.testing.assert_frame_equal(df_tag, parallel[tag])
+
+
+def test_load_tb_events_damaged_files(tmp_path: Path) -> None:
+    """An incomplete last event is skipped, a corrupted file raises."""
+    write_tb_events({"run": {"loss": pd.Series([1.0, 2.0, 3.0])}}, f"{tmp_path}/")
+    (event_file,) = glob(f"{tmp_path}/run/*tfevents*")
+    os.truncate(event_file, os.path.getsize(event_file) - 1)
+    assert load_tb_events([event_file])["loss"][event_file].to_list() == [1, 2]
+
+    with open(event_file, "r+b") as file:
+        file.write(b"\xff")
+    with pytest.raises(ValueError, match="Corrupted event file"):
+        load_tb_events([event_file])
+
+
 def test_load_tb_events_invalid_inputs() -> None:
     """Test load_tb_events raises for invalid inputs."""
     # ValueError when given empty list of input directories
@@ -163,6 +241,9 @@ def test_load_tb_events_invalid_inputs() -> None:
     # ValueError when given invalid handle_dup_steps value
     with pytest.raises(ValueError, match="unexpected handle_dup_steps="):
         load_tb_events(glob("tests/runs/strict/run_*"), handle_dup_steps="invalid")  # ty: ignore[invalid-argument-type]
+
+    with pytest.raises(ValueError, match="Expected positive integer, got n_procs=0"):
+        load_tb_events(lax_runs, n_procs=0)
 
     # ValueError when given invalid min_runs_per_step value
     for r_min in (0, -1):
