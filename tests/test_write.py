@@ -16,6 +16,7 @@ from tensorboard.backend.event_processing.event_file_loader import (
 )
 
 import tensorboard_reducer as tbr
+from tensorboard_reducer import write
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -106,6 +107,41 @@ def test_write_tb_events_keeps_old_runs_on_error(tmp_path: Path) -> None:
         tbr.write_tb_events(new, f"{tmp_path}/new-dir/out", overwrite=True)
     assert sorted(os.listdir(tmp_path / "new-dir")) == ["out-max", "out-min"]
     assert tbr.load_tb_events(dirs)["a"].to_numpy().tolist() == [[1, 1]]
+
+
+def test_write_keeps_output_created_meanwhile(tmp_path: Path) -> None:
+    """Without overwrite, output another process wrote in the meantime is kept."""
+    reduced = {"mean": {"a": pd.Series([1.0])}}
+    run_dir, csv_path = f"{tmp_path}/out-mean", f"{tmp_path}/out.csv"
+
+    def other_process_writes_run(*_args: object) -> None:
+        os.mkdir(run_dir)
+        open(f"{run_dir}/events.out.other", "w", encoding="utf-8").close()
+
+    def other_process_writes_csv(*_args: object) -> None:
+        with open(csv_path, "w", encoding="utf-8") as file:
+            file.write("other")
+
+    with (
+        mock.patch.object(write, "_write_run", side_effect=other_process_writes_run),
+        pytest.raises(OSError, match="out-mean"),
+    ):
+        tbr.write_tb_events(reduced, f"{tmp_path}/out")
+    with (
+        mock.patch.object(pd.DataFrame, "to_csv", other_process_writes_csv),
+        pytest.raises(FileExistsError, match="already exists"),
+    ):
+        tbr.write_data_file(reduced, csv_path)
+    assert os.listdir(run_dir) == ["events.out.other"]
+    assert sorted(os.listdir(tmp_path)) == ["out-mean", "out.csv"]
+    with open(csv_path, encoding="utf-8") as file:
+        assert file.read() == "other"
+
+
+def test_write_tb_events_without_runs(tmp_path: Path) -> None:
+    """Nothing to write writes nothing."""
+    assert tbr.write_tb_events({}, f"{tmp_path}/out") == []
+    assert os.listdir(tmp_path) == []
 
 
 def test_write_tb_events_readable_by_tensorboard(tmp_path: Path) -> None:

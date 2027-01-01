@@ -260,10 +260,10 @@ def load_tb_events(  # noqa: C901, PLR0912, PLR0913
         raise ValueError(
             f"unexpected {handle_dup_steps=}, must be one of {valid_dup_handlers}"
         )
-    if min_runs_per_step is not None and min_runs_per_step < 1:
-        raise ValueError(f"Expected positive integer or None, got {min_runs_per_step=}")
-    if n_procs < 1:
-        raise ValueError(f"Expected positive integer, got {n_procs=}")
+    min_runs = 1 if min_runs_per_step is None else min_runs_per_step
+    for name, value in (("min_runs_per_step", min_runs), ("n_procs", n_procs)):
+        if not isinstance(value, int) or value < 1:
+            raise ValueError(f"Expected positive integer, got {name}={value!r}")
     if isinstance(tags, str):
         tags = [tags]
 

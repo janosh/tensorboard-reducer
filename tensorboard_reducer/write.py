@@ -102,6 +102,9 @@ def write_tb_events(
         runs["mean+std"] = {tag: mean + stds[tag] for tag, mean in means.items()}
         runs["mean-std"] = {tag: mean - stds[tag] for tag, mean in means.items()}
 
+    if not runs:
+        return []
+
     separator = "" if out_dir.endswith(("/", "\\")) else "-"
     out_dirs = [f"{out_dir}{separator}{op}" for op in runs]
     _check_replaceable(out_dirs, overwrite=overwrite)
@@ -118,7 +121,7 @@ def write_tb_events(
             os.mkdir(f"{tmp_dir}/{op}")
             _write_run(f"{tmp_dir}/{op}/{file_name}", tag_series)
         for op, op_out_dir in zip(runs, out_dirs, strict=True):
-            if os.path.isdir(op_out_dir):
+            if overwrite and os.path.isdir(op_out_dir):
                 shutil.rmtree(op_out_dir)
             os.replace(f"{tmp_dir}/{op}", op_out_dir)
 
@@ -175,6 +178,7 @@ def write_data_file(
             df_out.to_json(tmp_path, double_precision=15)
         else:
             df_out.to_excel(tmp_path)
+        _raise_if_exists(out_path, overwrite=overwrite)  # may have been created since
         os.replace(tmp_path, out_path)
     if verbose:
         print(f"Created new data file at {out_path!r}")

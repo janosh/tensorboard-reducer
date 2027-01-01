@@ -305,12 +305,14 @@ def test_load_tb_events_invalid_inputs() -> None:
     with pytest.raises(ValueError, match="unexpected handle_dup_steps="):
         load_tb_events(glob("tests/runs/strict/run_*"), handle_dup_steps="invalid")  # ty: ignore[invalid-argument-type]
 
-    with pytest.raises(ValueError, match="Expected positive integer, got n_procs=0"):
-        load_tb_events(lax_runs, n_procs=0)
+    for n_procs in (0, 1.5):
+        match = f"Expected positive integer, got {n_procs=}"
+        with pytest.raises(ValueError, match=match):
+            load_tb_events(lax_runs, n_procs=n_procs)  # ty: ignore[invalid-argument-type]
 
     # ValueError when given invalid min_runs_per_step value
     for r_min in (0, -1):
-        with pytest.raises(ValueError, match="Expected positive integer or None"):
+        with pytest.raises(ValueError, match=f"got min_runs_per_step={r_min}"):
             load_tb_events(
                 lax_runs, strict_steps=False, strict_tags=False, min_runs_per_step=r_min
             )
