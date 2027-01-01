@@ -33,10 +33,11 @@ def _raise_if_exists(path: str, *, overwrite: bool) -> None:
         )
 
 
-def _delete_runs(run_dirs: list[str], *, overwrite: bool) -> None:
-    """Delete existing runs after checking that all of them can be.
+def _check_replaceable(run_dirs: list[str], *, overwrite: bool) -> None:
+    """Check that all existing paths may be overwritten and are TensorBoard runs.
 
     Raises:
+        FileExistsError: If a path exists and overwrite=False.
         ValueError: If overwrite=True but a path is not a directory of only TensorBoard
             event files.
     """
@@ -54,8 +55,21 @@ def _delete_runs(run_dirs: list[str], *, overwrite: bool) -> None:
                 f"written by this program. Make sure you want to delete '{path}' and "
                 "then do so manually."
             )
-    for path in run_dirs:
-        shutil.rmtree(path)
+
+
+def _write_run(path: str, tag_series: dict[str, pd.Series]) -> None:
+    """Write one run's scalars to a new event file."""
+    # EventFileWriter hands each event to a thread, which is about 10x slower
+    with open(path, "wb") as file:
+        writer = RecordWriter(file)
+        version = Event(wall_time=time.time(), file_version="brain.Event:2")
+        writer.write(version.SerializeToString())
+        for tag, series in tag_series.items():
+            steps, values = series.index.to_numpy(int), series.to_numpy(float)
+            for step, value in zip(steps.tolist(), values.tolist(), strict=True):
+                summary = Summary(value=[Summary.Value(tag=tag, simple_value=value)])
+                event = Event(wall_time=time.time(), step=step, summary=summary)
+                writer.write(event.SerializeToString())
 
 
 def write_tb_events(
@@ -90,31 +104,23 @@ def write_tb_events(
 
     separator = "" if out_dir.endswith(("/", "\\")) else "-"
     out_dirs = [f"{out_dir}{separator}{op}" for op in runs]
-    _delete_runs(out_dirs, overwrite=overwrite)
+    _check_replaceable(out_dirs, overwrite=overwrite)
     file_name = (
         f"events.out.tfevents.{time.time():.0f}.{socket.gethostname()}.{os.getpid()}"
     )
-    for op_out_dir, tag_series in tqdm(
-        zip(out_dirs, runs.values(), strict=True),
-        total=len(runs),
-        disable=not verbose,
-        desc="Writing runs",
-    ):
-        os.makedirs(op_out_dir)
-        # EventFileWriter hands each event to a thread, which is about 10x slower
-        with open(f"{op_out_dir}/{file_name}", "wb") as file:
-            writer = RecordWriter(file)
-            version = Event(wall_time=time.time(), file_version="brain.Event:2")
-            writer.write(version.SerializeToString())
-            for tag, series in tag_series.items():
-                for step, value in series.items():
-                    summary = Summary(
-                        value=[Summary.Value(tag=tag, simple_value=float(value))]
-                    )
-                    event = Event(
-                        wall_time=time.time(), step=int(step), summary=summary
-                    )
-                    writer.write(event.SerializeToString())
+    parent_dir = os.path.dirname(os.path.abspath(out_dirs[0]))
+    os.makedirs(parent_dir, exist_ok=True)
+    # only replace existing runs once all new ones are complete
+    with TemporaryDirectory(dir=parent_dir) as tmp_dir:
+        for op, tag_series in tqdm(
+            runs.items(), disable=not verbose, desc="Writing runs"
+        ):
+            os.mkdir(f"{tmp_dir}/{op}")
+            _write_run(f"{tmp_dir}/{op}/{file_name}", tag_series)
+        for op, op_out_dir in zip(runs, out_dirs, strict=True):
+            if os.path.isdir(op_out_dir):
+                shutil.rmtree(op_out_dir)
+            os.replace(f"{tmp_dir}/{op}", op_out_dir)
 
     if verbose:
         print("Created new TensorBoard runs in\n- " + "\n- ".join(out_dirs))

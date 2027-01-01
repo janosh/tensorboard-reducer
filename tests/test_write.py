@@ -95,6 +95,19 @@ def test_write_tb_events_overwrite_refuses_foreign_paths(
         assert os.listdir(mean_dir) == mean_files
 
 
+def test_write_tb_events_keeps_old_runs_on_error(tmp_path: Path) -> None:
+    """Existing runs are only replaced once all new ones are complete."""
+    old, new = (
+        {op: {"a": pd.Series([value])} for op in ("max", "min")} for value in (1.0, 2.0)
+    )
+    dirs = tbr.write_tb_events(old, f"{tmp_path}/new-dir/out")
+    new["min"]["a"] = pd.Series(["not a number"])
+    with pytest.raises(ValueError, match="could not convert string to float"):
+        tbr.write_tb_events(new, f"{tmp_path}/new-dir/out", overwrite=True)
+    assert sorted(os.listdir(tmp_path / "new-dir")) == ["out-max", "out-min"]
+    assert tbr.load_tb_events(dirs)["a"].to_numpy().tolist() == [[1, 1]]
+
+
 def test_write_tb_events_readable_by_tensorboard(tmp_path: Path) -> None:
     """TensorBoard's own loader reads the written events, including their times."""
     (run_dir,) = tbr.write_tb_events(
