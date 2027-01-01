@@ -12,13 +12,22 @@ on:
   workflow_dispatch:
   workflow_call:
 
+permissions:
+  contents: read
+
 jobs:
   tests:
+    name: tests (${{ matrix.os }}) / tests # main's branch rules require checks with these names
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-    uses: janosh/workflows/.github/workflows/pytest.yml@main
-    with:
-      runs-on: ${{ matrix.os }}
-      install-cmd: pip install ".[test,excel]"
-      python-version: 3.11
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@v10.2.0
+
+      - run: uv run --no-project --python 3.11 --with '.[test,excel]' pytest
