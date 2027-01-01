@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
-from argparse import ArgumentParser
+from argparse import ArgumentParser, ArgumentTypeError
 from importlib.metadata import version
 
 from tensorboard_reducer.load import load_tb_events
-from tensorboard_reducer.reduce import reduce_events
+from tensorboard_reducer.reduce import REDUCE_OPS, reduce_events
 from tensorboard_reducer.write import data_file_ext, write_data_file, write_tb_events
+
+
+def _comma_list(text: str) -> list[str]:
+    items = [item.strip() for item in text.split(",")]
+    if not all(items):
+        raise ArgumentTypeError(f"empty item in comma-separated list {text!r}")
+    return items
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -20,7 +27,7 @@ def main(argv: list[str] | None = None) -> int:
         int: 0 on success.
     """
     parser = ArgumentParser(
-        "TensorBoard Reducer",
+        "tb-reducer",
         description="Compute statistics (mean, std, min, max, median, etc.) across "
         "multiple TensorBoard runs.",
     )
@@ -42,7 +49,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "-r",
         "--reduce-ops",
-        type=lambda ops: ops.split(","),
+        type=_comma_list,
         default=["mean"],
         help="Comma-separated names of reductions (mean, std, min, max, median, ...). "
         "Default: mean.",
@@ -56,7 +63,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "-t",
         "--tags",
-        type=lambda tags: tags.split(","),
+        type=_comma_list,
         help="Comma-separated scalar tags to reduce, e.g. train/loss,val/loss. "
         "Default: all.",
     )
@@ -68,7 +75,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--lax-steps",
         action="store_true",
-        help="Don't error if a tag has unequal numbers of steps across runs.",
+        help="Don't error if runs recorded a tag at different steps.",
     )
     parser.add_argument(
         "--handle-dup-steps",
@@ -104,6 +111,9 @@ def main(argv: list[str] | None = None) -> int:
         version=f"%(prog)s v{version('tensorboard-reducer')}",
     )
     args = parser.parse_args(argv)
+    # fail before loading, which can take minutes
+    if unknown_ops := [op for op in args.reduce_ops if op not in REDUCE_OPS]:
+        parser.error(f"unknown reduce ops {unknown_ops}, choose from {REDUCE_OPS}")
 
     events_dict = load_tb_events(
         args.input_dirs,
@@ -117,7 +127,8 @@ def main(argv: list[str] | None = None) -> int:
         verbose=args.verbose,
     )
     reduced_events = reduce_events(events_dict, args.reduce_ops, verbose=args.verbose)
-    write = write_data_file if data_file_ext(args.outpath) else write_tb_events
+    is_data_file = data_file_ext(args.outpath) is not None
+    write = write_data_file if is_data_file else write_tb_events
     write(reduced_events, args.outpath, overwrite=args.overwrite, verbose=args.verbose)
     return 0
 

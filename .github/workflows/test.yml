@@ -3,12 +3,8 @@ name: Tests
 on:
   push:
     branches: [main]
-    paths: ["**/*.py", ".github/workflows/test.yml"]
   pull_request:
     branches: [main]
-    paths: ["**/*.py", ".github/workflows/test.yml"]
-  release:
-    types: [published]
   workflow_dispatch:
   workflow_call:
 
@@ -30,4 +26,14 @@ jobs:
 
       - uses: astral-sh/setup-uv@v10.2.0
 
-      - run: uv run --no-project --python 3.11 --with '.[test,excel]' pytest
+      - run: uv run --no-project --python 3.11 --with '.[test,excel]' pytest --cov
+
+      - name: Test other Python versions
+        shell: bash
+        run: |
+          for version in 3.12 3.13 3.14; do
+            uv run --no-project --python $version --with '.[test,excel]' pytest
+          done
+
+      - name: Run the built package
+        run: uvx --from . tb-reducer --version

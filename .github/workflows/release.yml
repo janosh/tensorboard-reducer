@@ -4,13 +4,15 @@ on:
   release:
     types: [published]
 
+permissions:
+  contents: read
+
 jobs:
   tests:
     uses: ./.github/workflows/test.yml
 
   release:
     needs: tests
-    if: needs.tests.result == 'success'
     runs-on: ubuntu-latest
     environment: pypi # named by the PyPI trusted publisher, along with this file
     permissions:

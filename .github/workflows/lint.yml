@@ -6,12 +6,17 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   prek:
     runs-on: ubuntu-latest
     steps:
       - name: Check out repo
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Run prek
         uses: j178/prek-action@v3.1.2 # v3 publishes no moving major tags

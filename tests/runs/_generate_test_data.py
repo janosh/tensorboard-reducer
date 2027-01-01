@@ -85,7 +85,7 @@ def generate_duplicate_steps_test_data() -> None:
 
             writer.add_scalar("dup_steps/bar", torch.rand([]) + idx, step)
 
-        # create a duplicate at every 10th step
+        # write the last 10 steps again, then continue
         for step in range(n_steps - 10, 2 * n_steps):
             writer.add_scalar("dup_steps/foo", torch.rand([]) + idx, step)
 
@@ -95,7 +95,6 @@ def generate_duplicate_steps_test_data() -> None:
 
 
 if __name__ == "__main__":
-    # call as `python scripts/generate_test_data.py`
     generate_strict_test_data()
     generate_lax_test_data()
     generate_duplicate_steps_test_data()
