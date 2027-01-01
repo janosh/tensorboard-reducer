@@ -118,7 +118,7 @@ def test_load_tb_events_resumed_run(tmp_path: Path) -> None:
     # runs may log the same steps in different order
     other_dirs = write_tb_events({"other": {"loss": pd.Series([1.0] * 3)}}, run_dir)
     both_dirs = [run_dir, *other_dirs]
-    df_both = load_tb_events(both_dirs, handle_dup_steps="keep-last")["loss"]
+    df_both = load_tb_events(both_dirs, handle_dup_steps="keep-first")["loss"]
     assert df_both.index.to_list() == [0, 1, 2]
 
 
