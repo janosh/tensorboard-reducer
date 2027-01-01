@@ -4,15 +4,44 @@ on:
   release:
     types: [published]
 
+permissions:
+  contents: read
+
 jobs:
   tests:
     uses: ./.github/workflows/test.yml
 
-  release:
+  build:
     needs: tests
-    if: needs.tests.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - run: uv build
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  # builds nothing, so that no build code can get at the upload token
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: pypi # named by the PyPI trusted publisher, along with this file
     permissions:
-      contents: read
-    uses: janosh/workflows/.github/workflows/pypi-publish.yml@main
-    # PyPI trusted publishing doesn't support reusable workflows, so pass PYPI_TOKEN
-    secrets: inherit
+      id-token: write # exchanged for a short-lived PyPI upload token
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - run: uv publish --trusted-publishing always

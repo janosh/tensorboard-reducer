@@ -3,22 +3,37 @@ name: Tests
 on:
   push:
     branches: [main]
-    paths: ["**/*.py", ".github/workflows/test.yml"]
   pull_request:
     branches: [main]
-    paths: ["**/*.py", ".github/workflows/test.yml"]
-  release:
-    types: [published]
   workflow_dispatch:
   workflow_call:
 
+permissions:
+  contents: read
+
 jobs:
   tests:
+    name: tests (${{ matrix.os }}) / tests # main's branch rules require checks with these names
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-    uses: janosh/workflows/.github/workflows/pytest.yml@main
-    with:
-      runs-on: ${{ matrix.os }}
-      install-cmd: pip install ".[test,excel]"
-      python-version: 3.11
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@v10.2.0
+
+      - run: uv run --no-project --python 3.11 --with '.[test,excel]' pytest --cov
+
+      - name: Test other Python versions
+        shell: bash
+        run: |
+          for version in 3.12 3.13 3.14; do
+            uv run --no-project --python $version --with '.[test,excel]' pytest
+          done
+
+      - name: Run the built package
+        run: uvx --from . tb-reducer --version

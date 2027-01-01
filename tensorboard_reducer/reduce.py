@@ -10,6 +10,12 @@ if TYPE_CHECKING:
     import pandas as pd
 
 
+REDUCE_OPS = (
+    *("mean", "median", "std", "var", "sem", "min", "max", "sum", "prod"),
+    *("count", "nunique", "quantile", "skew", "kurt"),
+)
+
+
 def reduce_events(
     events_dict: dict[str, pd.DataFrame],
     reduce_ops: str | Sequence[str],
@@ -21,8 +27,7 @@ def reduce_events(
     Args:
         events_dict (dict[str, pd.DataFrame]): Map from tags to DataFrames of shape
             (n_steps, n_runs), as returned by load_tb_events().
-        reduce_ops (str | Sequence[str]): Names of DataFrame reductions, e.g. mean,
-            std, min, max, median.
+        reduce_ops (str | Sequence[str]): Names of pandas reductions, see REDUCE_OPS.
         verbose (bool, optional): Whether to print progress. Defaults to False.
 
     Returns:
@@ -31,6 +36,8 @@ def reduce_events(
     """
     if isinstance(reduce_ops, str):
         reduce_ops = [reduce_ops]
+    if unknown_ops := [op for op in reduce_ops if op not in REDUCE_OPS]:
+        raise ValueError(f"Unknown {unknown_ops=}, must be among {REDUCE_OPS}")
     reductions = {
         op: {tag: getattr(df, op)(axis=1) for tag, df in events_dict.items()}
         for op in reduce_ops

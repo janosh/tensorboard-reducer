@@ -3,7 +3,8 @@ name = "tensorboard-reducer"
 version = "0.4.0"
 description = "Reduce multiple TensorBoard runs to new event (or CSV) files"
 authors = [{ name = "Janosh Riebesell", email = "janosh.riebesell@gmail.com" }]
-license = { file = "license" }
+license = "MIT"
+license-files = ["license"]
 readme = "readme.md"
 keywords = [
   "aggregate",
@@ -17,7 +18,6 @@ keywords = [
   "tensorboard",
 ]
 classifiers = [
-  "License :: OSI Approved :: MIT License",
   "Programming Language :: Python :: 3 :: Only",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.11",
@@ -33,7 +33,7 @@ Homepage = "https://github.com/janosh/tensorboard-reducer"
 Package = "https://pypi.org/project/tensorboard-reducer"
 
 [project.optional-dependencies]
-test = ["pytest", "pytest-cov"]
+test = ["pytest>=9", "pytest-cov"]
 excel = ["openpyxl"]
 
 [project.scripts]
@@ -65,9 +65,31 @@ pydocstyle.convention = "google"
 "tests/*" = ["FBT001", "PLR2004", "S101"]                 # bool params, literal expected values, pytest asserts
 "tests/runs/_generate_test_data.py" = ["INP001"]          # standalone script
 
+[tool.pytest]
+strict = true
+testpaths = ["tests"]
+filterwarnings = ["error"]
+
+[tool.coverage]
+run.branch = true
+run.source = ["tensorboard_reducer"]
+report.fail_under = 100
+report.show_missing = true
+report.exclude_also = ["if TYPE_CHECKING:", "if __name__ == .__main__.:"]
+
+[tool.ty.rules]
+all = "error"
+# pandas and tensorboard are only partly typed
+unsound-return = "ignore"
+unsound-yield = "ignore"
+
 [tool.ty.analysis]
 # used only in example notebooks and the test data generator, not installed in the isolated check env
 allowed-unresolved-imports = ["functorch.**", "matplotlib.**", "torch.**", "torchvision.**", "wandb.**"]
+
+[[tool.ty.overrides]]
+include = ["examples/**"]
+rules = { dynamic-function-decorator-return = "ignore" } # decorators of uninstalled torch
 
 [tool.prek]
 default_install_hook_types = ["pre-commit", "commit-msg"]
@@ -109,6 +131,11 @@ hooks = [
   # args = []: drop manifest's --write-changes, report typos instead of auto-fixing
   { id = "typos", args = [] },
 ]
+
+[[tool.prek.repos]]
+repo = "https://github.com/rhysd/actionlint"
+rev = "v1.7.12"
+hooks = [{ id = "actionlint" }]
 
 [[tool.prek.repos]]
 repo = "https://github.com/kynan/nbstripout"
